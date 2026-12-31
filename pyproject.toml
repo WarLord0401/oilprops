@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "oilprops"
 dynamic = ["version"]
-description = "Liquid property estimates for petroleum oils, hydrocarbon mixtures and petroleum cuts."
+description = "Estimate thermophysical and transport properties of liquid petroleum products, hydrocarbon mixtures and petroleum pseudocomponents."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

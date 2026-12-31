@@ -25,25 +25,33 @@ OilProps
 What is OilProps?
 -----------------
 
-OilProps estimates liquid properties for five illustrative fuel presets, custom
-oils, hydrocarbon mixtures and petroleum cuts. Use measured data for the
-specific oil whenever possible. Check the model against your application
-before using results for design or custody transfer.
+OilProps is an open-source Python library for estimating the thermophysical
+and transport properties of liquid petroleum products, hydrocarbon mixtures
+and petroleum pseudocomponents.
+
+You can start with five illustrative fuel presets or define a custom oil
+using measured density and viscosity data. OilProps combines engineering
+correlations and empirical models in a single Python API.
+
+Use OilProps for preliminary engineering calculations, process modelling,
+teaching and exploratory analysis. Accuracy depends on the model and input
+data. Validate predictions against measurements for your fluid and operating
+conditions before using them for design, operations or custody transfer.
 
 1. **Pressure- and temperature-dependent density** ($\rho(T, P)$) using constant expansion and estimated compressibility for oils, or COSTALD for cuts.
 2. **Temperature-dependent atmospheric density** ($\rho_0(T)$).
 3. **Specific gravity & API gravity** ($SG(T, P)$, $SG_{60/60}$, $^{\circ}\text{API}$).
 4. **Kinematic viscosity** ($\nu(T, P)$ in cSt and $\text{m}^2/\text{s}$).
-5. **Viscosity–temperature charts & calibration** (2-point ASTM D341 / Walther fitting, tabular chart generation, and inverse temperature solving).
+5. **Viscosity–temperature charts & calibration** (a simplified two-point Walther fit based on ASTM D341, tabular chart generation, and inverse temperature solving).
 6. **Dynamic viscosity** ($\mu(T, P)$ in $\text{Pa}\cdot\text{s}$ and cP) with Barus / Lucas pressure corrections.
-7. **Coupled pressure-dependent oil states** (`OilState`).
+7. **Temperature- and pressure-dependent property estimates** (`OilState`).
 8. **Vapor pressure** ($P_v(T)$) via Antoine for fuel oils and `thermo` / Lee-Kesler $P_{sat}$ for defined hydrocarbons & pseudocomponents.
-9. **Oil compressibility & acoustics** (bulk modulus $K(T, P)$, isothermal compressibility $\kappa_T = 1/K$, and acoustic wave speed $c = \sqrt{K/\rho}$).
+9. **Oil compressibility & acoustics** (bulk modulus $K(T, P)$, isothermal compressibility $\kappa_T = 1/K$, and approximate acoustic velocity $c \approx \sqrt{K/\rho}$).
 
 It also includes **Refutas oil blending**, **sensible enthalpy $\leftrightarrow$ temperature inversion**, **thermal conductivity & Prandtl number**, and **unit conversions** (`°C/K/°F`, `bar/Pa/psi`, `API/SG`, `cSt/m²/s/SUS`).
 
-OilProps runs on all operating systems supporting Python 3.10+ (Windows, Linux, macOS)
-as a platform-independent Python wheel (`py3-none-any.whl`) with zero GUI or application coupling.
+OilProps ships as a platform-independent Python wheel (`py3-none-any.whl`).
+Continuous integration is configured for Python 3.10–3.13 on Windows and Linux.
 
 Model limits
 ------------
@@ -56,9 +64,13 @@ Model limits
   `rho15 / (1 + beta * (T_C - 15))`. Presets use the same density-based
   beta estimator as custom oils. This approximation does not implement
   ISO 91-1 or API MPMS 11.1. Pressure corrections are estimates.
-* Oil grades, blends and pseudocomponents support 0 to 200 deg C and
-  absolute pressures above 0 up to 200 bar. These are software screening
-  limits. Actual pour points, stability and model accuracy can narrow them.
+* The acoustic velocity estimate uses the isothermal bulk modulus. For
+  sound propagation calculations, use an isentropic bulk modulus appropriate
+  to the fluid and operating conditions.
+* OilProps applies computational screening limits of 0–200 °C and
+  `0 < P <= 200` bar absolute to oil grades, blends and pseudocomponents.
+  The usable range for a specific oil may be narrower because of its pour
+  point, thermal stability or the accuracy of the selected model.
   Grades with measured viscosity anchors outside this interval can still
   be fitted with the standalone Walther functions. Outside the two anchor
   temperatures, results are extrapolations. The Walther upper limit
@@ -87,7 +99,7 @@ Signed error is 100 times (prediction / reference - 1). Results below used
 `thermo 0.6.1` and `chemicals 1.5.2`. Run
 `python -m pytest tests/test_validation.py` to check the tolerances.
 
-| Property | Temperature (deg C) | Reference | OilProps | Error |
+| Property | Temperature (°C) | Reference | OilProps | Error |
 |---|---:|---:|---:|---:|
 | Dodecane vapor pressure (bar) | 150 | 0.152431 | 0.152420 | -0.0074% |
 | Dodecane vapor pressure (bar) | 180 | 0.391671 | 0.391683 | +0.0031% |
@@ -99,8 +111,8 @@ Dodecane references come from the NIST WebBook
 [Antoine fit](https://webbook.nist.gov/cgi/cbook.cgi?ID=C112403&Mask=4)
 and [Trejo et al. liquid heat capacity](https://webbook.nist.gov/cgi/cbook.cgi?ID=C112403&Mask=2).
 The [Shell data sheet, section 9](https://www.epc.shell.com/DocumentManagement/BlobDocumentDownload?DocId=72789921)
-gives 29 and 5.1 cSt at 40 and 100 deg C. Only those two points enter
-the Walther fit. The 200 deg C point tests extrapolation.
+gives 29 and 5.1 cSt at 40 and 100 °C. Only those two points enter
+the Walther fit. The 200 °C point tests extrapolation.
 
 These checks cover specific properties only. The Twu worked example in
 the tests verifies conversion of units. The generic fuel presets, mixture
@@ -123,7 +135,7 @@ pip install -e ".[dev]"
 
 **Dependencies**:
 
-- Python `>=3.10` (tested across Python `3.10`, `3.11`, `3.12`, and `3.13`)
+- Python `>=3.10`
 - `thermo>=0.4.0`
 - `chemicals>=1.3.0`
 - `numpy>=1.23.0`
@@ -131,12 +143,12 @@ pip install -e ".[dev]"
 Documentation
 -------------
 
-OilProps is organized into four clean, decoupled modules under `oilprops`:
+The `oilprops` package has four functional modules.
 
 | Module                      | Purpose                                                                                                                                                                                                                    |
 | :-------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `oilprops.presets`        | `OilGradeSpec`, built-in presets (`hfo`, `hfo_180`, `ldo`, `diesel`, `kerosene`), `create_custom_oil`, `from_api_gravity`                                                                                  |
-| `oilprops.properties`     | `OilState`, ASTM D341 fitting/charts (`fit_astm_d341`, `generate_viscosity_temp_table`, `solve_temp_for_viscosity`), `blend_oils`, scalar `get_*` functions, enthalpy inversion                                |
+| `oilprops.properties`     | `OilState`, two-point Walther fitting and charts (`fit_astm_d341`, `generate_viscosity_temp_table`, `solve_temp_for_viscosity`), `blend_oils`, scalar `get_*` functions, enthalpy inversion                                |
 | `oilprops.thermo_adapter` | ChEDL `thermo` / `chemicals` wrapper for pure hydrocarbons, mixtures, and Kesler-Lee pseudocomponents (`evaluate_hydrocarbon`, `evaluate_mixture`, `characterize_pseudocomponent`, `evaluate_pseudocomponent`) |
 | `oilprops.units`          | Physical constants (`ATM_BAR`, `WATER_REF_60F_KG_M3`) and unit converters (`c_to_k`, `bar_to_pa`, `api_to_sg`, `cst_to_sus`, etc.)                                                                             |
 
@@ -163,7 +175,7 @@ from oilprops import (
     pseudocomponent_to_oil_spec,
 )
 
-# 1. Define a custom fuel oil from laboratory datasheet measurements
+# 1. Define a custom fuel oil using illustrative laboratory inputs
 custom_oil = create_custom_oil(
     name="Marine Intermediate Fuel",
     rho_15_kg_m3=940.0,
@@ -175,7 +187,7 @@ custom_oil = create_custom_oil(
 state = get_oil_properties(custom_oil, temp_c=80.0, pressure_bar=25.0)
 print(state.density_kg_m3, state.dynamic_viscosity_cp, state.bulk_modulus_bar)
 
-# 2. Calibrate ASTM D341 and generate a viscosity-temperature chart
+# 2. Fit a two-point Walther curve and generate a viscosity-temperature chart
 coeffs = fit_astm_d341(50.0, 380.0, 100.0, 25.0)
 chart = generate_viscosity_temp_table("hfo", t_min_c=40.0, t_max_c=140.0, step_c=20.0)
 for row in chart:
@@ -292,4 +304,4 @@ When using `oilprops.thermo_adapter` or publishing academic work, please also co
 - **Thermo (ChEDL)**: Caleb Bell and Contributors (2016–2024). *Thermo: Chemical properties component of Chemical Engineering Design Library (ChEDL)*. [https://github.com/CalebBell/thermo](https://github.com/CalebBell/thermo)
 - **Chemicals (ChEDL)**: Caleb Bell, Yoel Rene Cortes-Pena, and Contributors (2016–2025). *Chemicals: Chemical properties component of Chemical Engineering Design Library (ChEDL)*. [https://github.com/CalebBell/chemicals](https://github.com/CalebBell/chemicals)
 - **NumPy**: Harris, C. R., et al. (2020). *Array programming with NumPy*. Nature, 585, 357–362.
-- **Standards & Correlations**: ASTM D341 (Walther viscosity–temperature), Refutas viscosity blending, Barus pressure-viscosity, Kesler–Lee (1976) petroleum characterization, and Hankinson–Thomson COSTALD (1979/1982).
+- **Standards & Correlations**: simplified Walther viscosity–temperature fit based on ASTM D341, Refutas viscosity blending, Barus pressure-viscosity, Kesler–Lee (1976) petroleum characterization, and Hankinson–Thomson COSTALD (1979/1982).
