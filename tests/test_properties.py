@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 
 import pytest
 
@@ -46,9 +45,8 @@ def test_astm_d341_calibration_and_presets() -> None:
     assert get_kinematic_viscosity("diesel", 40.0) == pytest.approx(3.0, rel=1e-9)
     assert get_kinematic_viscosity("diesel", 100.0) == pytest.approx(1.2, rel=1e-9)
 
-    # Sub-zero cold HFO remains bounded without OverflowError
-    nu_cold = eval_astm_d341(coeffs, -30.0)
-    assert math.isfinite(nu_cold) and nu_cold > 1000.0
+    with pytest.raises(ValueError, match="exceeds"):
+        eval_astm_d341(coeffs, -30.0)
 
 
 def test_solve_temp_for_viscosity() -> None:
@@ -137,7 +135,7 @@ def test_viscosity_temp_chart_generation() -> None:
 
 def test_enthalpy_round_trip() -> None:
     for oil in ("hfo", "ldo", "diesel"):
-        for temp_c in (-10.0, 25.0, 80.0, 180.0, 280.0):
+        for temp_c in (0.0, 25.0, 80.0, 180.0, 200.0):
             h = get_enthalpy(oil, temp_c, t_ref_c=25.0)
             t_back = get_temperature_from_enthalpy(oil, h, t_ref_c=25.0)
             assert t_back == pytest.approx(temp_c, abs=1e-9)

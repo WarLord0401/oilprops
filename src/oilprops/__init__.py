@@ -1,4 +1,4 @@
-"""OilProps: Universal thermophysical, transport, caloric, and PVT library for petroleum oils."""
+"""OilProps: Liquid property estimates for petroleum oils and hydrocarbons."""
 
 from __future__ import annotations
 

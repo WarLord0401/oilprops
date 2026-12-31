@@ -25,7 +25,7 @@ def _normalize_key(raw: str) -> str:
 
 def estimate_thermal_expansion_beta(rho_15_kg_m3: float) -> float:
     """
-    Estimate ISO 91-1 / API MPMS 11.1 thermal expansion coefficient beta [1/K]
+    Estimate approximate thermal expansion coefficient beta [1/K]
     from reference density at 15 °C [kg/m³] using the generalized fuel/crude correlation.
     """
     rho = validate_positive(rho_15_kg_m3, "rho_15_kg_m3")
@@ -63,7 +63,7 @@ def estimate_thermal_conductivity_15(rho_15_kg_m3: float) -> float:
 
 def _estimate_antoine_from_density(rho_15_kg_m3: float) -> tuple[float, float, float]:
     """
-    Provide conservative Antoine parameters log10(Pv [Pa]) = A - B / (T_K + C)
+    Estimate Antoine parameters log10(Pv [Pa]) = A - B / (T_K + C)
     scaled monotonically with fuel density (lighter distillates are more volatile).
     """
     rho = validate_positive(rho_15_kg_m3, "rho_15_kg_m3")
@@ -139,12 +139,13 @@ class OilGradeSpec:
         )
 
 
+# All preset constants and estimator coefficients are illustrative estimates.
 BUILTIN_PRESETS: dict[str, OilGradeSpec] = {
     "hfo": OilGradeSpec(
         key="hfo",
         name="Heavy Fuel Oil (HFO 380 / Bunker C)",
         rho_15_kg_m3=965.0,
-        thermal_expansion_beta=0.00067,
+        thermal_expansion_beta=estimate_thermal_expansion_beta(965.0),
         cp_15_kj_kgk=1.95,
         visc_t1_c=50.0,
         visc_1_cst=380.0,
@@ -163,7 +164,7 @@ BUILTIN_PRESETS: dict[str, OilGradeSpec] = {
         key="hfo_180",
         name="Heavy Fuel Oil (HFO 180 / RMF 180)",
         rho_15_kg_m3=955.0,
-        thermal_expansion_beta=0.00068,
+        thermal_expansion_beta=estimate_thermal_expansion_beta(955.0),
         cp_15_kj_kgk=1.97,
         visc_t1_c=50.0,
         visc_1_cst=180.0,
@@ -182,7 +183,7 @@ BUILTIN_PRESETS: dict[str, OilGradeSpec] = {
         key="ldo",
         name="Light Diesel Oil (LDO)",
         rho_15_kg_m3=850.0,
-        thermal_expansion_beta=0.00072,
+        thermal_expansion_beta=estimate_thermal_expansion_beta(850.0),
         cp_15_kj_kgk=2.05,
         visc_t1_c=40.0,
         visc_1_cst=5.5,
@@ -201,7 +202,7 @@ BUILTIN_PRESETS: dict[str, OilGradeSpec] = {
         key="diesel",
         name="Diesel / Gasoil (No. 2)",
         rho_15_kg_m3=830.0,
-        thermal_expansion_beta=0.00075,
+        thermal_expansion_beta=estimate_thermal_expansion_beta(830.0),
         cp_15_kj_kgk=2.08,
         visc_t1_c=40.0,
         visc_1_cst=3.0,
@@ -220,7 +221,7 @@ BUILTIN_PRESETS: dict[str, OilGradeSpec] = {
         key="kerosene",
         name="Kerosene / Jet A-1",
         rho_15_kg_m3=800.0,
-        thermal_expansion_beta=0.00085,
+        thermal_expansion_beta=estimate_thermal_expansion_beta(800.0),
         cp_15_kj_kgk=2.01,
         visc_t1_c=40.0,
         visc_1_cst=1.4,
@@ -383,7 +384,7 @@ def from_api_gravity(
 ) -> OilGradeSpec:
     """
     Create a custom OilGradeSpec from API gravity [°API] and two kinematic viscosity points.
-    Converts SG(60/60 °F) to rho_15 consistently with ISO 91-1 thermal expansion.
+    Converts SG(60/60 °F) to rho_15 using a constant expansion estimate.
     """
     sg_60 = api_to_sg(api_gravity)
     rho_60 = sg_60 * WATER_REF_60F_KG_M3

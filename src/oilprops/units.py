@@ -56,6 +56,22 @@ def validate_pressure_bar(pressure_bar: float, name: str = "pressure_bar") -> fl
     return validate_non_negative(pressure_bar, name)
 
 
+# Screening limits for empirical oil models, not measured phase boundaries.
+MIN_OIL_TEMP_C = 0.0
+MAX_OIL_TEMP_C = 200.0
+MAX_OIL_PRESSURE_BAR = 200.0
+
+
+def validate_oil_range(temp_c: float, pressure_bar: float = ATM_BAR) -> float:
+    """Check the supported envelope for oil estimates."""
+    t = validate_temperature_c(temp_c)
+    if not MIN_OIL_TEMP_C <= t <= MAX_OIL_TEMP_C:
+        raise ValueError(f"Oil temperature outside {MIN_OIL_TEMP_C} to {MAX_OIL_TEMP_C} deg C")
+    if validate_positive(pressure_bar, "pressure_bar") > MAX_OIL_PRESSURE_BAR:
+        raise ValueError(f"Oil pressure exceeds {MAX_OIL_PRESSURE_BAR} bar")
+    return t
+
+
 def c_to_k(temp_c: float) -> float:
     """Convert temperature from degrees Celsius to Kelvin."""
     return validate_temperature_c(temp_c) + KELVIN_OFFSET

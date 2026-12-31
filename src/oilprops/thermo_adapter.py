@@ -7,7 +7,7 @@ import math
 from typing import Sequence
 
 from chemicals.vapor_pressure import Lee_Kesler
-from chemicals.viscosity import Lucas
+from chemicals.viscosity import Lucas, Twu_1985
 from chemicals.volume import COSTALD, COSTALD_compressed
 from thermo import Chemical, Mixture
 from thermo.eos import PR
@@ -33,6 +33,7 @@ from oilprops.units import (
     validate_positive,
     validate_pressure_bar,
     validate_temperature_c,
+    validate_oil_range,
 )
 
 
@@ -82,6 +83,8 @@ def _solve_tb_k_from_mw_sg(mw_g_mol: float, sg_60: float) -> float:
     """Invert Kesler-Lee MW(Tb, SG) to obtain normal boiling point Tb [K]."""
     low_r = 550.0   # ~305 K
     high_r = 1800.0  # ~1000 K
+    if not _kesler_lee_mw(low_r, sg_60) <= mw_g_mol <= _kesler_lee_mw(high_r, sg_60):
+        raise ValueError("MW is outside the boiling point inversion range for this SG")
     for _ in range(70):
         mid_r = 0.5 * (low_r + high_r)
         if _kesler_lee_mw(mid_r, sg_60) < mw_g_mol:
@@ -146,7 +149,8 @@ def characterize_pseudocomponent(
             + (1.408 - 0.01063 * kw) / tbr
         )
 
-    omega = max(0.01, min(omega, 1.8))
+    if not 0.01 <= omega <= 1.8 or tb >= tc_k:
+        raise ValueError("Unsupported pseudocomponent critical properties")
     # Characteristic COSTALD molar volume V* [m³/mol] calibrated to 60 °F SG
     vm_60 = (mw / 1000.0) / (sg * WATER_REF_60F_KG_M3)
     v_unit_60 = float(COSTALD(TEMP_60F_C + KELVIN_OFFSET, tc_k, 1.0, omega))
@@ -207,7 +211,13 @@ def evaluate_hydrocarbon(
     t_k = t_c + KELVIN_OFFSET
     p_pa = p_bar * BAR_TO_PA
 
+    validate_positive(p_bar, "pressure_bar")
     chem = Chemical(fluid, T=t_k, P=p_pa)
+    if chem.phase != "l" or (chem.Tc is not None and t_k >= chem.Tc):
+        raise ValueError(f"{fluid} must be a single liquid phase at the requested T and P")
+    pv_pa = _require_liquid_float(chem.Psat, "saturation pressure", fluid)
+    if p_pa <= pv_pa:
+        raise ValueError(f"{fluid} must be above saturation pressure")
     chem_atm = Chemical(fluid, T=t_k, P=ATM_PA)
     chem_60 = Chemical(fluid, T=TEMP_60F_C + KELVIN_OFFSET, P=ATM_PA)
     chem_ref = Chemical(fluid, T=t_ref + KELVIN_OFFSET, P=p_pa)
@@ -217,9 +227,7 @@ def evaluate_hydrocarbon(
     rho_60 = _require_liquid_float(chem_60.rhol, "60F density", fluid)
 
     mu_atm = _require_liquid_float(chem_atm.mul, "atmospheric viscosity", fluid)
-    mu_tp = chem.mul if (chem.mul is not None and math.isfinite(chem.mul) and chem.mul > 0.0) else mu_atm
-
-    pv_pa = float(chem.Psat) if (chem.Psat is not None and math.isfinite(chem.Psat)) else 0.0
+    mu_tp = _require_liquid_float(chem.mul, "viscosity", fluid)
 
     # Compressibility from VolumeLiquid P-derivative when available, else PR EOS
     kappa: float | None = None
@@ -276,6 +284,14 @@ def evaluate_hydrocarbon(
     )
 
 
+def _log_mixture_viscosity(mix: Mixture) -> float:
+    """Ideal mole-fraction logarithmic mixing of pure liquid viscosities at T, P."""
+    return math.exp(math.fsum(
+        z * math.log(_require_liquid_float(c.mul, "viscosity", c.name))
+        for z, c in zip(mix.zs, mix.Chemicals) if z > 0
+    ))
+
+
 def evaluate_mixture(
     components: Sequence[str],
     mole_fractions: Sequence[float],
@@ -299,7 +315,19 @@ def evaluate_mixture(
     t_k = t_c + KELVIN_OFFSET
     p_pa = p_bar * BAR_TO_PA
 
+    validate_positive(p_bar, "pressure_bar")
     mix = Mixture(list(components), zs=zs_norm, T=t_k, P=p_pa)
+    if mix.phase != "l" or any(
+        z > 0 and ((c.Tm is not None and t_k <= c.Tm) or (c.Tc is not None and t_k >= c.Tc))
+        for z, c in zip(mix.zs, mix.Chemicals)
+    ):
+        raise ValueError("Mixture must be a single liquid phase")
+    pv_pa = math.fsum(
+        z * _require_liquid_float(c.Psat, "saturation pressure", c.name)
+        for z, c in zip(mix.zs, mix.Chemicals) if z > 0
+    )
+    if p_pa <= pv_pa:
+        raise ValueError("Mixture pressure must exceed the estimated Raoult bubble pressure")
     mix_atm = Mixture(list(components), zs=zs_norm, T=t_k, P=ATM_PA)
     mix_60 = Mixture(list(components), zs=zs_norm, T=TEMP_60F_C + KELVIN_OFFSET, P=ATM_PA)
 
@@ -308,14 +336,8 @@ def evaluate_mixture(
     rho_atm = _require_liquid_float(mix_atm.rhol, "atmospheric density", label)
     rho_60 = _require_liquid_float(mix_60.rhol, "60F density", label)
 
-    mu_atm = _require_liquid_float(mix_atm.mul, "atmospheric viscosity", label)
-    mu_tp = mix.mul if (mix.mul is not None and math.isfinite(mix.mul) and mix.mul > 0.0) else mu_atm
-
-    # Raoult's Law vapor pressure sum(z_i * Psat_i) avoids thermo.Mixture.Pbubble recursion bug
-    pv_pa = sum(
-        z * (float(c.Psat) if (c.Psat is not None and math.isfinite(c.Psat)) else 0.0)
-        for z, c in zip(zs_norm, mix.Chemicals)
-    )
+    mu_atm = _log_mixture_viscosity(mix_atm)
+    mu_tp = _log_mixture_viscosity(mix)
 
     tc_k = float(mix.Tc) if mix.Tc else 650.0
     pc_pa = float(mix.Pc) if mix.Pc else 1.8e6
@@ -361,7 +383,7 @@ def evaluate_pseudocomponent(
     """
     Evaluate a petroleum pseudocomponent at (T, P) using ChEDL correlations:
     Lee-Kesler vapor pressure, COSTALD compressed density, Peng-Robinson compressibility,
-    Abbott-Kaufmann / Twu atmospheric viscosity + Lucas pressure correction.
+    Twu (1985) atmospheric viscosity + Lucas pressure correction.
     """
     t_c = validate_temperature_c(temp_c)
     t_ref = validate_temperature_c(t_ref_c, "t_ref_c")
@@ -369,7 +391,12 @@ def evaluate_pseudocomponent(
     t_k = t_c + KELVIN_OFFSET
     p_pa = p_bar * BAR_TO_PA
 
-    pv_pa = float(Lee_Kesler(t_k, spec.tc_k, spec.pc_pa, spec.omega))
+    validate_oil_range(t_c, p_bar)
+    if t_k >= spec.tc_k:
+        raise ValueError("Pseudocomponent must be below its critical temperature")
+    pv_pa = validate_positive(Lee_Kesler(t_k, spec.tc_k, spec.pc_pa, spec.omega), "Psat")
+    if p_pa <= pv_pa:
+        raise ValueError("Pseudocomponent pressure must exceed estimated saturation pressure")
     mw_kg = spec.mw_g_mol / 1000.0
 
     # Saturated density via COSTALD(T), then compressed density via COSTALD_compressed(T, P)
@@ -379,11 +406,7 @@ def evaluate_pseudocomponent(
         if ATM_PA > pv_pa
         else vm_sat
     )
-    vm_tp = (
-        float(COSTALD_compressed(t_k, p_pa, pv_pa, spec.tc_k, spec.pc_pa, spec.omega, vm_sat))
-        if p_pa > pv_pa
-        else vm_sat
-    )
+    vm_tp = COSTALD_compressed(t_k, p_pa, pv_pa, spec.tc_k, spec.pc_pa, spec.omega, vm_sat)
     rho_atm = mw_kg / vm_atm
     rho_tp = mw_kg / vm_tp
 
@@ -392,35 +415,33 @@ def evaluate_pseudocomponent(
     )
     k_pa = 1.0 / kappa
 
-    # Kinematic viscosity correlation for petroleum fractions
-    beta_visc = 0.002 + 0.0035 * (spec.mw_g_mol / 250.0)
-    nu_38 = max(0.6, 0.35 * math.exp(0.0115 * spec.mw_g_mol * (spec.sg_60 ** 0.5)))
-    nu_atm = max(0.35, nu_38 * math.exp(-beta_visc * (t_c - 37.78) / (1.0 + 0.003 * max(t_c - 37.78, -50.0))))
+    # Twu_1985 converts its kinematic fit to Pa s with the 60 F density.
+    # Undo that conversion before applying the actual state density.
+    rho_60 = spec.sg_60 * WATER_REF_60F_KG_M3
+    nu_atm = validate_positive(Twu_1985(t_k, spec.tb_k, rho_60), "Twu viscosity") * 1e6 / rho_60
     mu_atm = nu_atm * 1e-6 * rho_atm
+    # Normalize the Lucas saturation-based multiplier at the reference pressure.
+    def multiplier(pressure: float) -> float:
+        return validate_positive(
+            Lucas(t_k, max(pressure, pv_pa), spec.tc_k, spec.pc_pa, spec.omega, pv_pa, 1.0),
+            "Lucas multiplier",
+        )
 
-    if abs(p_pa - ATM_PA) < 1.0:
-        mu_tp = mu_atm
-    elif p_pa > pv_pa:
-        try:
-            mu_tp = float(
-                Lucas(t_k, p_pa, spec.tc_k, spec.pc_pa, spec.omega, pv_pa, mu_atm)
-            )
-        except Exception:
-            mu_tp = mu_atm
-    else:
-        mu_tp = mu_atm
+    mu_tp = mu_atm * multiplier(p_pa) / multiplier(ATM_PA)
     nu_tp = (mu_tp / rho_tp) * 1e6
 
-    # Fallon-Watson / API TDB liquid petroleum specific heat [kJ/(kg·K)]
+    # Estimated liquid petroleum specific heat [kJ/(kg·K)]
     kw = ((spec.tb_k * 1.8) ** (1.0 / 3.0)) / spec.sg_60
     api = sg_to_api(spec.sg_60)
     t_f = t_c * 9.0 / 5.0 + 32.0
     cp_btu = (
         (0.355 + 0.00128 * api) + (0.503 + 0.00117 * api) * 1e-3 * t_f
     ) * (0.055 * kw + 0.35)
-    cp_kj = max(1.0, cp_btu * 4.1868)  # Btu/(lb·°F) -> kJ/(kg·K)
+    cp_kj = validate_positive(cp_btu * 4.1868, "heat capacity")  # Btu/(lb·°F) -> kJ/(kg·K)
 
-    h_kj = cp_kj * (t_c - t_ref)
+    validate_oil_range(t_ref)
+    cp_slope = (0.503 + 0.00117 * api) * 1e-3 * 1.8 * (0.055 * kw + 0.35) * 4.1868
+    h_kj = (cp_kj - 0.5 * cp_slope * (t_c - t_ref)) * (t_c - t_ref)
     k_w_mk = estimate_thermal_conductivity_15(spec.sg_60 * WATER_REF_60F_KG_M3) * max(
         0.2, 1.0 - 0.00054 * (t_c - 15.0)
     )

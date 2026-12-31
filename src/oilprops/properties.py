@@ -17,6 +17,9 @@ from oilprops.units import (
     BAR_TO_PA,
     KELVIN_OFFSET,
     PA_TO_BAR,
+    MIN_OIL_TEMP_C,
+    MAX_OIL_TEMP_C,
+    validate_oil_range,
     TEMP_60F_C,
     WATER_REF_60F_KG_M3,
     sg_to_api,
@@ -205,17 +208,25 @@ def eval_astm_d341(
     cap = validate_positive(max_nu_cst, "max_nu_cst")
 
     y = coeffs.a - coeffs.b * math.log10(t_k)
-    # Guard exponentiation against OverflowError at extreme sub-zero temperatures
-    if y > 2.0:
-        return cap
-    try:
-        inner = 10.0 ** y
-        if inner > math.log10(cap + 0.7):
-            return cap
-        nu = (10.0 ** inner) - 0.7
-    except OverflowError:
-        return cap
-    return max(0.35, min(nu, cap))
+    if cap <= 0.3 or y > _walther_y(cap) + 1e-14:
+        raise ValueError(f"Walther viscosity exceeds {cap} cSt")
+    nu = 10.0 ** (10.0 ** y) - 0.7
+    if nu + 0.7 <= 1.0 or not math.isfinite(nu):
+        raise ValueError("Viscosity outside Walther range")
+    return nu
+
+
+def _check_liquid(spec: OilGradeSpec, temp_c: float, pressure_bar: float) -> None:
+    validate_oil_range(temp_c, pressure_bar)
+    if pressure_bar * BAR_TO_PA <= get_vapor_pressure(spec, temp_c):
+        raise ValueError("Liquid pressure must exceed estimated vapor pressure")
+
+
+def _barus_factor(spec: OilGradeSpec, dp_pa: float) -> float:
+    exponent = spec.barus_alpha_pa_inv * dp_pa
+    if abs(exponent) > 20:
+        raise ValueError("Barus pressure correction outside supported range")
+    return math.exp(exponent)
 
 
 def _spec_d341_coeffs(spec: OilGradeSpec) -> AstmD341Coeffs:
@@ -229,7 +240,9 @@ def _spec_d341_coeffs(spec: OilGradeSpec) -> AstmD341Coeffs:
 
 def _density_atm_from_spec(spec: OilGradeSpec, temp_c: float) -> float:
     t_c = validate_temperature_c(temp_c)
-    denom = max(1.0 + spec.thermal_expansion_beta * (t_c - 15.0), 0.35)
+    denom = 1.0 + spec.thermal_expansion_beta * (t_c - 15.0)
+    if denom <= 0:
+        raise ValueError("Invalid thermal expansion correction")
     return spec.rho_15_kg_m3 / denom
 
 
@@ -241,10 +254,16 @@ def _bulk_modulus_from_spec(
     t_c = validate_temperature_c(temp_c)
     p_bar = validate_pressure_bar(pressure_bar)
     p_pa = p_bar * BAR_TO_PA
-    exponent = max(-10.0, min(-spec.bulk_modulus_temp_decay * (t_c - 15.0), 10.0))
+    _check_liquid(spec, t_c, p_bar)
+    return _bulk_modulus_model(spec, t_c, p_pa - ATM_PA)
+
+
+def _bulk_modulus_model(spec: OilGradeSpec, t_c: float, dp_pa: float) -> float:
+    exponent = -spec.bulk_modulus_temp_decay * (t_c - 15.0)
+    if abs(exponent) > 10:
+        raise ValueError("Bulk modulus temperature correction outside supported range")
     k_0 = spec.bulk_modulus_15_pa * math.exp(exponent)
-    dp_pa = p_pa - ATM_PA
-    return max(1.0e8, k_0 + spec.bulk_modulus_pressure_slope * dp_pa)
+    return validate_positive(k_0 + spec.bulk_modulus_pressure_slope * dp_pa, "bulk modulus")
 
 
 def get_bulk_modulus(
@@ -274,10 +293,13 @@ def get_density(
     """Compute pressure- and temperature-corrected oil density rho(T, P) [kg/m³]."""
     spec = get_preset(oil)
     p_bar = validate_pressure_bar(pressure_bar)
+    validate_oil_range(temp_c, p_bar)
     rho_atm = _density_atm_from_spec(spec, temp_c)
     kappa = 1.0 / _bulk_modulus_from_spec(spec, temp_c, p_bar)
     dp_pa = (p_bar * BAR_TO_PA) - ATM_PA
-    denom = max(1.0 - kappa * dp_pa, MIN_COMPRESSIBILITY_DENOM)
+    denom = 1.0 - kappa * dp_pa
+    if denom < MIN_COMPRESSIBILITY_DENOM:
+        raise ValueError("Density pressure correction outside supported range")
     return rho_atm / denom
 
 
@@ -306,6 +328,7 @@ def get_kinematic_viscosity(
     """Compute kinematic viscosity nu(T, P) [cSt] using ASTM D341 + Barus pressure correction."""
     spec = get_preset(oil)
     p_bar = validate_pressure_bar(pressure_bar)
+    _check_liquid(spec, temp_c, p_bar)
     nu_atm = eval_astm_d341(_spec_d341_coeffs(spec), temp_c, max_nu_cst=max_nu_cst)
     if abs(p_bar - ATM_BAR) < 1e-12:
         return nu_atm
@@ -314,8 +337,7 @@ def get_kinematic_viscosity(
     rho_tp = get_density(spec, temp_c, p_bar)
     mu_atm = nu_atm * 1e-6 * rho_atm
     dp_pa = (p_bar * BAR_TO_PA) - ATM_PA
-    barus_exp = max(-20.0, min(spec.barus_alpha_pa_inv * dp_pa, 20.0))
-    mu_tp = mu_atm * math.exp(barus_exp)
+    mu_tp = mu_atm * _barus_factor(spec, dp_pa)
     return (mu_tp / rho_tp) * 1e6
 
 
@@ -329,25 +351,27 @@ def get_dynamic_viscosity(
     """Compute dynamic viscosity mu(T, P) [Pa·s] using ASTM D341 + Barus pressure correction."""
     spec = get_preset(oil)
     p_bar = validate_pressure_bar(pressure_bar)
+    _check_liquid(spec, temp_c, p_bar)
     nu_atm = eval_astm_d341(_spec_d341_coeffs(spec), temp_c, max_nu_cst=max_nu_cst)
     rho_atm = _density_atm_from_spec(spec, temp_c)
     mu_atm = nu_atm * 1e-6 * rho_atm
     dp_pa = (p_bar * BAR_TO_PA) - ATM_PA
-    barus_exp = max(-20.0, min(spec.barus_alpha_pa_inv * dp_pa, 20.0))
-    return mu_atm * math.exp(barus_exp)
+    return mu_atm * _barus_factor(spec, dp_pa)
 
 
 def get_vapor_pressure(oil: str | OilGradeSpec, temp_c: float) -> float:
     """Compute saturation vapor pressure Pv(T) [Pa] from the oil grade Antoine model."""
     spec = get_preset(oil)
-    t_k = validate_temperature_c(temp_c) + KELVIN_OFFSET
+    t_k = validate_oil_range(temp_c) + KELVIN_OFFSET
     denom = t_k + spec.antoine_c
     if denom <= 1.0:
         raise ValueError(
             f"Temperature {temp_c} °C is outside Antoine denominator validity (T_K + C <= 1)"
         )
     log10_pv = spec.antoine_a - (spec.antoine_b / denom)
-    return 10.0 ** max(-12.0, min(log10_pv, 9.0))
+    if not -300 <= log10_pv <= 9:
+        raise ValueError("Antoine vapor pressure outside supported range")
+    return 10.0 ** log10_pv
 
 
 def get_acoustic_speed(
@@ -364,8 +388,8 @@ def get_acoustic_speed(
 def get_specific_heat(oil: str | OilGradeSpec, temp_c: float) -> float:
     """Compute liquid specific heat capacity cp(T) [kJ/(kg·K)]."""
     spec = get_preset(oil)
-    t_c = validate_temperature_c(temp_c)
-    factor = max(0.25, 1.0 + spec.cp_temp_slope * (t_c - 15.0))
+    t_c = validate_oil_range(temp_c)
+    factor = validate_positive(1.0 + spec.cp_temp_slope * (t_c - 15.0), "heat capacity factor")
     return spec.cp_15_kj_kgk * factor
 
 
@@ -381,9 +405,9 @@ def get_enthalpy(
     """
     spec = get_preset(oil)
     t_c = validate_temperature_c(temp_c)
-    t_ref = validate_temperature_c(t_ref_c, "t_ref_c")
-    t_mid = 0.5 * (t_c + t_ref)
-    cp_avg = spec.cp_15_kj_kgk * max(0.25, 1.0 + spec.cp_temp_slope * (t_mid - 15.0))
+    t_ref = validate_oil_range(t_ref_c)
+    validate_oil_range(t_c)
+    cp_avg = 0.5 * (get_specific_heat(spec, t_ref) + get_specific_heat(spec, t_c))
     return cp_avg * (t_c - t_ref)
 
 
@@ -394,48 +418,27 @@ def get_temperature_from_enthalpy(
     t_ref_c: float = 25.0,
 ) -> float:
     """
-    Invert sensible enthalpy h(T) [kJ/kg] back to temperature [°C] using exact
-    quadratic inversion (with Newton refinement fallback if cp hits lower floor).
+    Invert sensible enthalpy over the supported oil temperature range.
     """
     spec = get_preset(oil)
     h_target = validate_finite(enthalpy_kj_kg, "enthalpy_kj_kg")
-    t_ref = validate_temperature_c(t_ref_c, "t_ref_c")
-
-    s = spec.cp_temp_slope
-    cp0 = spec.cp_15_kj_kgk
-    if abs(s) < 1e-12:
-        t_c = t_ref + h_target / cp0
-        return validate_temperature_c(t_c)
-
-    # h = cp0 * [ (T - T_ref) + (s/2) * ((T - 15)^2 - (T_ref - 15)^2) ]
-    # Rearranged in x = T - 15: (s/2) x^2 + x - ( (T_ref - 15) + (s/2)*(T_ref - 15)^2 + h/cp0 ) = 0
-    x_ref = t_ref - 15.0
-    rhs = x_ref + 0.5 * s * (x_ref * x_ref) + (h_target / cp0)
-    disc = 1.0 + 2.0 * s * rhs
-    if disc > 0.0:
-        x = (-1.0 + math.sqrt(disc)) / s
-        t_candidate = 15.0 + x
-        if t_candidate > -KELVIN_OFFSET and (1.0 + s * (t_candidate - 15.0)) >= 0.25:
-            return t_candidate
-
-    # Bounded bisection fallback if outside quadratic linear-cp domain
-    low = -250.0
-    high = 1500.0
-    for _ in range(80):
-        mid = 0.5 * (low + high)
-        h_mid = get_enthalpy(spec, mid, t_ref_c=t_ref)
-        if h_mid < h_target:
-            low = mid
-        else:
-            high = mid
-    return 0.5 * (low + high)
+    t_ref = validate_oil_range(t_ref_c)
+    low, high = MIN_OIL_TEMP_C, MAX_OIL_TEMP_C
+    if not get_enthalpy(spec, low, t_ref_c=t_ref) <= h_target <= get_enthalpy(spec, high, t_ref_c=t_ref):
+        raise ValueError("Enthalpy outside supported oil range")
+    # Rationalized quadratic root also works for a constant heat capacity.
+    cp_ref = get_specific_heat(spec, t_ref)
+    slope = spec.cp_15_kj_kgk * spec.cp_temp_slope
+    cp_end = math.sqrt(cp_ref ** 2 + 2 * slope * h_target)
+    result = t_ref + 2 * h_target / (cp_ref + cp_end)
+    return min(high, max(low, result))  # roundoff at the two bounds
 
 
 def get_thermal_conductivity(oil: str | OilGradeSpec, temp_c: float) -> float:
     """Compute liquid thermal conductivity k(T) [W/(m·K)]."""
     spec = get_preset(oil)
-    t_c = validate_temperature_c(temp_c)
-    factor = max(0.2, 1.0 + spec.thermal_conductivity_temp_slope * (t_c - 15.0))
+    t_c = validate_oil_range(temp_c)
+    factor = validate_positive(1.0 + spec.thermal_conductivity_temp_slope * (t_c - 15.0), "conductivity factor")
     return spec.thermal_conductivity_15_w_mk * factor
 
 
@@ -460,7 +463,7 @@ def get_oil_properties(
 ) -> OilState:
     """Evaluate all thermophysical, transport, caloric, and PVT properties at (T, P)."""
     spec = get_preset(oil)
-    t_c = validate_temperature_c(temp_c)
+    t_c = validate_oil_range(temp_c, pressure_bar)
     p_bar = validate_pressure_bar(pressure_bar)
     p_pa = p_bar * BAR_TO_PA
 
@@ -468,15 +471,16 @@ def get_oil_properties(
     k_pa = _bulk_modulus_from_spec(spec, t_c, p_bar)
     kappa = 1.0 / k_pa
     dp_pa = p_pa - ATM_PA
-    denom = max(1.0 - kappa * dp_pa, MIN_COMPRESSIBILITY_DENOM)
+    denom = 1.0 - kappa * dp_pa
+    if denom < MIN_COMPRESSIBILITY_DENOM:
+        raise ValueError("Density pressure correction outside supported range")
     rho_tp = rho_atm / denom
 
     sg_60 = _density_atm_from_spec(spec, TEMP_60F_C) / WATER_REF_60F_KG_M3
 
     nu_atm = eval_astm_d341(_spec_d341_coeffs(spec), t_c)
     mu_atm = nu_atm * 1e-6 * rho_atm
-    barus_exp = max(-20.0, min(spec.barus_alpha_pa_inv * dp_pa, 20.0))
-    mu_tp = mu_atm * math.exp(barus_exp)
+    mu_tp = mu_atm * _barus_factor(spec, dp_pa)
     nu_tp = (mu_tp / rho_tp) * 1e6
 
     return _assemble_oil_state(
@@ -519,37 +523,47 @@ def solve_temp_for_viscosity(
 ) -> float:
     """
     Find the temperature [°C] at which the oil achieves a target kinematic viscosity [cSt].
-    Exact analytically at atmospheric pressure; uses bisection refinement at elevated pressures.
+    Solve over the supported temperature interval and verify the liquid state.
     """
     spec = get_preset(oil)
     p_bar = validate_pressure_bar(pressure_bar)
-    nu_target = validate_positive(target_nu_cst, "target_nu_cst")
+    validate_oil_range(15.0, p_bar)
+    target = validate_positive(target_nu_cst, "target_nu_cst")
     coeffs = _spec_d341_coeffs(spec)
-
-    y_target = _walther_y(nu_target)
     if abs(coeffs.b) < 1e-12:
-        raise ValueError("ASTM D341 slope B is zero; viscosity is temperature-invariant")
+        raise ValueError("Temperature-invariant viscosity")
+    dp_pa = p_bar * BAR_TO_PA - ATM_PA
+    factor = _barus_factor(spec, dp_pa)
 
-    x_atm = (coeffs.a - y_target) / coeffs.b
-    t_atm_c = (10.0 ** x_atm) - KELVIN_OFFSET
-    if abs(p_bar - ATM_BAR) < 1e-12:
-        return t_atm_c
+    # Solve in Walther coordinates so endpoints can exceed the viscosity limit.
+    def residual(t: float) -> float:
+        k = _bulk_modulus_model(spec, t, dp_pa)
+        denom = 1.0 - dp_pa / k
+        if denom < MIN_COMPRESSIBILITY_DENOM:
+            raise ValueError("Density pressure correction outside supported range")
+        nu = target / (factor * denom)
+        if nu <= 0.3:
+            return 1.0
+        return coeffs.a - coeffs.b * math.log10(t + KELVIN_OFFSET) - _walther_y(nu)
 
-    # Bracket around t_atm_c and bisect since Barus raises viscosity monotonically with P
-    low = max(-200.0, t_atm_c - 50.0)
-    high = min(600.0, t_atm_c + 150.0)
-    while get_kinematic_viscosity(spec, low, p_bar) < nu_target and low > -250.0:
-        low -= 50.0
-    while get_kinematic_viscosity(spec, high, p_bar) > nu_target and high < 800.0:
-        high += 50.0
-
-    for _ in range(70):
-        mid = 0.5 * (low + high)
-        if get_kinematic_viscosity(spec, mid, p_bar) > nu_target:
+    low, high = MIN_OIL_TEMP_C, MAX_OIL_TEMP_C
+    left, right = residual(low), residual(high)
+    if abs(left) <= 1e-12:
+        high = low
+    elif abs(right) <= 1e-12:
+        low = high
+    elif left * right > 0:
+        raise ValueError("Viscosity target outside supported oil range")
+    for _ in range(60):
+        mid = (low + high) / 2
+        if residual(mid) * left > 0:
             low = mid
         else:
             high = mid
-    return 0.5 * (low + high)
+    result = (low + high) / 2
+    if not math.isclose(get_kinematic_viscosity(spec, result, p_bar), target, rel_tol=1e-8):
+        raise ValueError("No liquid solution for viscosity target")
+    return result
 
 
 def generate_viscosity_temp_table(
@@ -572,8 +586,8 @@ def generate_viscosity_temp_table(
         if not temps:
             raise ValueError("temperatures_c cannot be empty")
     else:
-        t_lo = validate_temperature_c(t_min_c, "t_min_c")
-        t_hi = validate_temperature_c(t_max_c, "t_max_c")
+        t_lo = validate_oil_range(t_min_c, p_bar)
+        t_hi = validate_oil_range(t_max_c, p_bar)
         dt = validate_positive(step_c, "step_c")
         if t_hi < t_lo:
             raise ValueError("t_max_c must be >= t_min_c")
@@ -604,7 +618,7 @@ def generate_viscosity_temp_table(
 
 
 def _refutas_vbn(nu_cst: float) -> float:
-    """Refutas Viscosity Blending Number (ASTM D7152)."""
+    """Refutas Viscosity Blending Number."""
     nu = validate_positive(nu_cst, "nu_cst")
     return 14.534 * math.log(math.log(nu + 0.8)) + 10.975
 
@@ -623,7 +637,7 @@ def blend_oils(
 ) -> OilGradeSpec:
     """
     Blend two or more oils using ideal volume mixing for density and the
-    ASTM D7152 / Refutas Viscosity Blending Number (VBN) at 50 °C and 100 °C.
+    Refutas Viscosity Blending Number (VBN) at 50 °C and 100 °C.
 
     Args:
         components: Sequence of (oil_spec_or_preset, fraction) pairs.
@@ -659,7 +673,7 @@ def blend_oils(
         rho_15 = sum(v * s.rho_15_kg_m3 for v, s in zip(vol_fracs, specs))
         mass_fracs = [(v * s.rho_15_kg_m3) / rho_15 for v, s in zip(vol_fracs, specs)]
 
-    # Refutas VBN operates on mass fractions (ASTM D7152)
+    # Refutas VBN operates on mass fractions
     t1_c, t2_c = 50.0, 100.0
     vbn_1 = sum(
         w * _refutas_vbn(get_kinematic_viscosity(s, t1_c, ATM_BAR))

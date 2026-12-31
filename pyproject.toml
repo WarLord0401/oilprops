@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "oilprops"
 dynamic = ["version"]
-description = "Universal thermophysical, transport, caloric, and PVT property library for petroleum oils, industrial fuel oils, hydrocarbons, and pseudocomponents."
+description = "Liquid property estimates for petroleum oils, hydrocarbon mixtures and petroleum cuts."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
@@ -18,7 +18,6 @@ keywords = [
     "thermodynamics",
     "viscosity",
     "astm-d341",
-    "iso-91-1",
     "compressibility",
     "hydrocarbons",
     "chemical-engineering",
